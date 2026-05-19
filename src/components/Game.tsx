@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
-import { View, StyleSheet, Dimensions, TouchableWithoutFeedback } from 'react-native';
+import { View, StyleSheet, Dimensions, TouchableWithoutFeedback, Animated, Text } from 'react-native';
 import { BlackHole } from './BlackHole';
+import { GravityField } from './GravityField';
 import { AbsorbableObjectComponent } from './AbsorbableObject';
 import { BlackHole as BlackHoleType, AbsorbableObject } from '../types';
 import { 
@@ -8,7 +9,8 @@ import {
   shouldAbsorb, 
   calculateAbsorbedMass,
   calculatePullRadius,
-  calculateRadius 
+  calculateRadius,
+  distance
 } from '../engine/physics';
 import { spawnInitialObjects } from '../utils/objectFactory';
 
@@ -31,11 +33,17 @@ export const Game: React.FC = () => {
   
   const [objects, setObjects] = useState<AbsorbableObject[]>([]);
   const [score, setScore] = useState(0);
+  const [touchActive, setTouchActive] = useState(false);
   
   const animationRef = useRef<number | null>(null);
   const lastTimeRef = useRef<number>(0);
-  const touchActiveRef = useRef<boolean>(false);
   const touchPosRef = useRef<{ x: number; y: number }>({ x: SCREEN_WIDTH / 2, y: SCREEN_HEIGHT / 2 });
+  const blackHoleRef = useRef(blackHole);
+
+  // Keep ref in sync with state
+  useEffect(() => {
+    blackHoleRef.current = blackHole;
+  }, [blackHole]);
 
   // Initialize objects on mount
   useEffect(() => {
@@ -52,38 +60,39 @@ export const Game: React.FC = () => {
   // Game loop using requestAnimationFrame
   const gameLoop = useCallback((timestamp: number) => {
     if (!lastTimeRef.current) lastTimeRef.current = timestamp;
-    const deltaTime = timestamp - lastTimeRef.current;
+    const deltaTime = Math.min(timestamp - lastTimeRef.current, 50); // Cap delta time
     lastTimeRef.current = timestamp;
 
-    // Update black hole position based on touch (gravity pull direction)
-    if (touchActiveRef.current) {
-      setBlackHole(prev => {
-        const dx = touchPosRef.current.x - prev.x;
-        const dy = touchPosRef.current.y - prev.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-        
-        // Only move if touch is away from center
-        if (dist > 10) {
-          const speed = 0.05;
-          return {
-            ...prev,
-            x: prev.x + (dx / dist) * speed * deltaTime * 0.1,
-            y: prev.y + (dy / dist) * speed * deltaTime * 0.1,
-          };
-        }
-        return prev;
-      });
+    const currentBlackHole = blackHoleRef.current;
+
+    // Update black hole position based on touch
+    if (touchActive) {
+      const dx = touchPosRef.current.x - currentBlackHole.x;
+      const dy = touchPosRef.current.y - currentBlackHole.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      
+      if (dist > 5) {
+        const speed = 0.003;
+        setBlackHole(prev => ({
+          ...prev,
+          x: prev.x + (dx / dist) * speed * deltaTime,
+          y: prev.y + (dy / dist) * speed * deltaTime,
+        }));
+      }
     }
 
     // Update objects (gravity pull)
     setObjects(prevObjects => {
-      let updatedObjects = applyGravityToObjects(blackHole, prevObjects);
+      let updatedObjects = applyGravityToObjects(currentBlackHole, prevObjects);
       
       // Check for absorption
       const toAbsorb: string[] = [];
+      const absorbedObjects: AbsorbableObject[] = [];
+      
       updatedObjects = updatedObjects.filter(obj => {
-        if (shouldAbsorb(blackHole, obj)) {
+        if (shouldAbsorb(currentBlackHole, obj)) {
           toAbsorb.push(obj.id);
+          absorbedObjects.push(obj);
           return false;
         }
         return true;
@@ -91,15 +100,13 @@ export const Game: React.FC = () => {
 
       // If objects were absorbed, update score and black hole mass
       if (toAbsorb.length > 0) {
-        const absorbedValue = toAbsorb.reduce((sum, id) => {
-          const obj = prevObjects.find(o => o.id === id);
-          return sum + (obj?.value || 0);
-        }, 0);
+        const absorbedValue = absorbedObjects.reduce((sum, obj) => sum + obj.value, 0);
+        const absorbedMass = absorbedObjects.reduce((sum, obj) => sum + obj.mass, 0);
         
         setScore(prev => prev + absorbedValue * 10);
         
         setBlackHole(prev => {
-          const newMass = calculateAbsorbedMass(prev, { value: absorbedValue } as any);
+          const newMass = prev.mass + absorbedMass * 5; // Mass multiplier for gameplay
           return {
             ...prev,
             mass: newMass,
@@ -112,8 +119,8 @@ export const Game: React.FC = () => {
         const newObjects = spawnInitialObjects(
           SCREEN_WIDTH,
           SCREEN_HEIGHT,
-          blackHole.x,
-          blackHole.y,
+          currentBlackHole.x,
+          currentBlackHole.y,
           toAbsorb.length
         );
         updatedObjects = [...updatedObjects, ...newObjects];
@@ -123,7 +130,7 @@ export const Game: React.FC = () => {
     });
 
     animationRef.current = requestAnimationFrame(gameLoop);
-  }, [blackHole]);
+  }, [touchActive]);
 
   // Start game loop
   useEffect(() => {
@@ -137,59 +144,70 @@ export const Game: React.FC = () => {
 
   // Touch handlers
   const handleTouchStart = (event: any) => {
-    touchActiveRef.current = true;
-    const { locationX, locationY } = event.nativeEvent;
-    touchPosRef.current = { x: locationX, y: locationY };
+    setTouchActive(true);
+    const { pageX, pageY } = event.nativeEvent;
+    touchPosRef.current = { x: pageX, y: pageY };
   };
 
   const handleTouchMove = (event: any) => {
-    const { locationX, locationY } = event.nativeEvent;
-    touchPosRef.current = { x: locationX, y: locationY };
+    const { pageX, pageY } = event.nativeEvent;
+    touchPosRef.current = { x: pageX, y: pageY };
   };
 
   const handleTouchEnd = () => {
-    touchActiveRef.current = false;
+    setTouchActive(false);
   };
 
   return (
     <View style={styles.container}>
-      {/* Score display */}
-      <View style={styles.scoreContainer}>
-        <View style={styles.scoreText}>
-          <Animated.Text style={styles.scoreLabel}>Score: {score}</Animated.Text>
+      {/* Score and mass display */}
+      <View style={styles.hud}>
+        <View style={styles.hudItem}>
+          <Text style={styles.hudLabel}>Score</Text>
+          <Text style={styles.hudValue}>{score}</Text>
         </View>
-        <View style={styles.massText}>
-          <Animated.Text style={styles.scoreLabel}>Mass: {Math.floor(blackHole.mass)}</Animated.Text>
+        <View style={styles.hudItem}>
+          <Text style={styles.hudLabel}>Mass</Text>
+          <Text style={styles.hudValue}>{Math.floor(blackHole.mass)}</Text>
         </View>
       </View>
 
-      <TouchableWithoutFeedback
-        onPressIn={handleTouchStart}
-        onPressOut={handleTouchEnd}
-        onPress={handleTouchStart}
+      <View 
+        style={styles.gameArea}
+        onStartShouldSetResponder={() => true}
+        onMoveShouldSetResponder={() => true}
+        onResponderGrant={handleTouchStart}
+        onResponderMove={handleTouchMove}
+        onResponderRelease={handleTouchEnd}
       >
-        <View 
-          style={styles.gameArea}
-          onStartShouldSetResponder={() => true}
-          onMoveShouldSetResponder={() => true}
-          onResponderGrant={handleTouchStart}
-          onResponderMove={handleTouchMove}
-          onResponderRelease={handleTouchEnd}
-        >
-          {/* Render black hole */}
-          <BlackHole 
-            x={blackHole.x}
-            y={blackHole.y}
-            radius={blackHole.radius}
-            pullRadius={blackHole.pullRadius}
-          />
+        {/* Gravity field indicator */}
+        <GravityField 
+          x={blackHole.x}
+          y={blackHole.y}
+          radius={blackHole.pullRadius}
+          isActive={touchActive}
+        />
 
-          {/* Render absorbable objects */}
-          {objects.map(obj => (
-            <AbsorbableObjectComponent key={obj.id} object={obj} />
-          ))}
+        {/* Render black hole */}
+        <BlackHole 
+          x={blackHole.x}
+          y={blackHole.y}
+          radius={blackHole.radius}
+          pullRadius={blackHole.pullRadius}
+        />
+
+        {/* Render absorbable objects */}
+        {objects.map(obj => (
+          <AbsorbableObjectComponent key={obj.id} object={obj} />
+        ))}
+      </View>
+
+      {/* Touch hint */}
+      {!touchActive && objects.length > 0 && (
+        <View style={styles.touchHint}>
+          <Text style={styles.touchHintText}>Touch and drag to pull objects into the black hole</Text>
         </View>
-      </TouchableWithoutFeedback>
+      )}
     </View>
   );
 };
@@ -202,7 +220,7 @@ const styles = StyleSheet.create({
   gameArea: {
     flex: 1,
   },
-  scoreContainer: {
+  hud: {
     position: 'absolute',
     top: 50,
     left: 20,
@@ -211,22 +229,39 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     zIndex: 100,
   },
-  scoreText: {
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    paddingHorizontal: 15,
-    paddingVertical: 8,
-    borderRadius: 20,
+  hudItem: {
+    backgroundColor: 'rgba(0, 0, 0, 0.6)',
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 25,
+    alignItems: 'center',
   },
-  massText: {
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    paddingHorizontal: 15,
-    paddingVertical: 8,
-    borderRadius: 20,
+  hudLabel: {
+    color: '#9B59B6',
+    fontSize: 12,
+    fontWeight: '600',
+    textTransform: 'uppercase',
   },
-  scoreLabel: {
+  hudValue: {
     color: '#FFFFFF',
-    fontSize: 18,
+    fontSize: 24,
     fontWeight: 'bold',
+  },
+  touchHint: {
+    position: 'absolute',
+    bottom: 100,
+    left: 40,
+    right: 40,
+    backgroundColor: 'rgba(155, 89, 182, 0.3)',
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 30,
+    alignItems: 'center',
+  },
+  touchHintText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    textAlign: 'center',
   },
 });
 
