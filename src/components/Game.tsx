@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
-import { View, StyleSheet, Dimensions, TouchableWithoutFeedback, Text } from 'react-native';
+import { View, StyleSheet, Dimensions, TouchableWithoutFeedback, Text, TouchableOpacity } from 'react-native';
 import { BlackHole } from './BlackHole';
 import { AIBlackHole } from './AIBlackHole';
 import { GravityField } from './GravityField';
@@ -15,6 +15,8 @@ import {
   distance
 } from '../engine/physics';
 import { spawnInitialObjects } from '../utils/objectFactory';
+import { LEVEL_CONFIGS, getLevelConfig, LevelConfig } from '../types';
+import { saveProgress, loadProgress, resetProgress, PlayerProgress } from '../utils/storage';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const INITIAL_MASS = 100;
@@ -91,6 +93,12 @@ export const Game: React.FC = () => {
   const [touchActive, setTouchActive] = useState(false);
   const [absorptionEffects, setAbsorptionEffects] = useState<AbsorptionEvent[]>([]);
   const [isGameOver, setIsGameOver] = useState(false);
+  const [highScore, setHighScore] = useState(0);
+  const [level, setLevel] = useState(1);
+  const [xp, setXp] = useState(0);
+  const [objectsAbsorbed, setObjectsAbsorbed] = useState(0);
+  const [upgrades, setUpgrades] = useState({ mass: 0, pullRadius: 0, speed: 0 });
+  const [showResetButton, setShowResetButton] = useState(false);
   
   const animationRef = useRef<number | null>(null);
   const lastTimeRef = useRef<number>(0);
@@ -99,6 +107,10 @@ export const Game: React.FC = () => {
   const aiBlackHolesRef = useRef<AIBlackHole[]>(aiBlackHoles);
   const objectsRef = useRef<AbsorbableObject[]>(objects);
   const scoreRef = useRef(score);
+  const highScoreRef = useRef(highScore);
+  const levelRef = useRef(level);
+  const xpRef = useRef(xp);
+  const upgradesRef = useRef(upgrades);
 
   // Keep refs in sync with state
   useEffect(() => {
@@ -117,8 +129,46 @@ export const Game: React.FC = () => {
     scoreRef.current = score;
   }, [score]);
 
+  useEffect(() => {
+    xpRef.current = xp;
+  }, [xp]);
+
+  useEffect(() => {
+    levelRef.current = level;
+  }, [level]);
+
+  useEffect(() => {
+    upgradesRef.current = upgrades;
+  }, [upgrades]);
+
   // Initialize objects on mount
   useEffect(() => {
+    // Load saved progress
+    const loadSavedProgress = async () => {
+      try {
+        const saved = await loadProgress();
+        setHighScore(saved.highScore);
+        setLevel(saved.level);
+        setUpgrades(saved.upgrades);
+        
+        // Apply upgrades to initial mass
+        const upgradeBonus = saved.upgrades.mass * 10;
+        if (upgradeBonus > 0) {
+          const newMass = INITIAL_MASS + upgradeBonus;
+          setBlackHole(prev => ({
+            ...prev,
+            mass: newMass,
+            radius: calculateRadius(newMass),
+            pullRadius: calculatePullRadius(newMass),
+          }));
+        }
+      } catch (e) {
+        console.error('Failed to load progress:', e);
+      }
+    };
+    
+    loadSavedProgress();
+
     const initialObjects = spawnInitialObjects(
       SCREEN_WIDTH, 
       SCREEN_HEIGHT, 
@@ -340,6 +390,40 @@ export const Game: React.FC = () => {
         
         setScore(prev => prev + absorbedValue * 10);
         
+        // XP gain for absorbing objects
+        const xpGained = absorbedValue * 5;
+        setXp(prev => {
+          let newXp = prev + xpGained;
+          let newLevel = levelRef.current;
+          
+          // Check for level up
+          const currentLevelConfig = getLevelConfig(newLevel);
+          const nextLevelConfig = getLevelConfig(newLevel + 1);
+          
+          if (nextLevelConfig && newXp >= nextLevelConfig.xpRequired) {
+            newLevel = Math.min(newLevel + 1, LEVEL_CONFIGS.length);
+            setLevel(newLevel);
+            
+            // Spawn more objects based on level config
+            const levelConfig = getLevelConfig(newLevel);
+            const extraObjects = Math.floor(levelConfig.objectsToAbsorb * 0.5);
+            if (extraObjects > 0) {
+              const moreObjects = spawnInitialObjects(
+                SCREEN_WIDTH,
+                SCREEN_HEIGHT,
+                currentBlackHole.x,
+                currentBlackHole.y,
+                extraObjects
+              );
+              updatedObjects = [...updatedObjects, ...moreObjects];
+            }
+          }
+          
+          return newXp;
+        });
+        
+        setObjectsAbsorbed(prev => prev + toAbsorbPlayer.length);
+        
         setBlackHole(prev => {
           const newMass = prev.mass + absorbedMass * 5;
           return {
@@ -405,6 +489,14 @@ export const Game: React.FC = () => {
         // AI can absorb player
         if (ai.mass > playerMass * 1.2 && dist < ai.radius * 2) {
           setIsGameOver(true);
+          // Save progress on game over
+          const progress: PlayerProgress = {
+            level,
+            highScore: Math.max(scoreRef.current, highScoreRef.current),
+            energy: 100,
+            upgrades,
+          };
+          saveProgress(progress);
           return true;
         }
         
@@ -481,6 +573,46 @@ export const Game: React.FC = () => {
   };
 
   const handleRestart = () => {
+    // Apply saved upgrade bonuses
+    const upgradeMassBonus = upgradesRef.current.mass * 10;
+    const newMass = INITIAL_MASS + upgradeMassBonus;
+    
+    setBlackHole({
+      id: 'player',
+      x: SCREEN_WIDTH / 2,
+      y: SCREEN_HEIGHT / 2,
+      radius: calculateRadius(newMass),
+      mass: newMass,
+      pullRadius: calculatePullRadius(newMass),
+      type: 'blackhole',
+      isPlayer: true,
+    });
+    
+    const aiHoles = Array.from({ length: AI_COUNT }, (_, i) => createAIBlackHole(i));
+    setAiBlackHoles(aiHoles);
+    
+    const initialObjects = spawnInitialObjects(
+      SCREEN_WIDTH, 
+      SCREEN_HEIGHT, 
+      SCREEN_WIDTH / 2, 
+      SCREEN_HEIGHT / 2,
+      25
+    );
+    setObjects(initialObjects);
+    setScore(0);
+    setIsGameOver(false);
+    setAbsorptionEffects([]);
+    lastTimeRef.current = 0;
+  };
+
+  const handleResetProgress = async () => {
+    await resetProgress();
+    setHighScore(0);
+    setLevel(1);
+    setUpgrades({ mass: 0, pullRadius: 0, speed: 0 });
+    setShowResetButton(false);
+    
+    // Restart game with fresh stats
     setBlackHole({
       id: 'player',
       x: SCREEN_WIDTH / 2,
@@ -517,11 +649,28 @@ export const Game: React.FC = () => {
           <View style={styles.gameOverContent}>
             <Text style={styles.gameOverTitle}>GAME OVER</Text>
             <Text style={styles.gameOverScore}>Final Score: {score}</Text>
+            {score > highScore && <Text style={styles.newHighScore}>NEW HIGH SCORE!</Text>}
             <TouchableWithoutFeedback onPress={handleRestart}>
               <View style={styles.restartButton}>
                 <Text style={styles.restartButtonText}>Play Again</Text>
               </View>
             </TouchableWithoutFeedback>
+            {!showResetButton && (
+              <TouchableOpacity onPress={() => setShowResetButton(true)} style={styles.resetButton}>
+                <Text style={styles.resetButtonText}>Reset Progress</Text>
+              </TouchableOpacity>
+            )}
+            {showResetButton && (
+              <View style={styles.resetConfirmContainer}>
+                <Text style={styles.resetConfirmText}>Reset all progress?</Text>
+                <TouchableOpacity onPress={handleResetProgress} style={styles.resetConfirmYes}>
+                  <Text style={styles.resetConfirmYesText}>Yes</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setShowResetButton(false)} style={styles.resetConfirmNo}>
+                  <Text style={styles.resetConfirmNoText}>No</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         </View>
       )}
@@ -686,6 +835,53 @@ const styles = StyleSheet.create({
   restartButtonText: {
     color: '#FFFFFF',
     fontSize: 18,
+    fontWeight: 'bold',
+  },
+  newHighScore: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#FFD700',
+    marginBottom: 20,
+  },
+  resetButton: {
+    marginTop: 20,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+  },
+  resetButtonText: {
+    color: '#888888',
+    fontSize: 14,
+  },
+  resetConfirmContainer: {
+    marginTop: 20,
+    alignItems: 'center',
+  },
+  resetConfirmText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    marginBottom: 10,
+  },
+  resetConfirmYes: {
+    backgroundColor: '#FF4444',
+    paddingHorizontal: 20,
+    paddingVertical: 8,
+    borderRadius: 15,
+    marginRight: 10,
+  },
+  resetConfirmYesText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: 'bold',
+  },
+  resetConfirmNo: {
+    backgroundColor: '#555555',
+    paddingHorizontal: 20,
+    paddingVertical: 8,
+    borderRadius: 15,
+  },
+  resetConfirmNoText: {
+    color: '#FFFFFF',
+    fontSize: 14,
     fontWeight: 'bold',
   },
 });
