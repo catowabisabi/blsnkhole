@@ -33,10 +33,11 @@ A black hole themed mobile game where players control a black hole that absorbs 
 - [x] Mass growth system ✅
 
 ### M2 — AI & Enemies
-- [ ] AI black holes with basic behaviors
-- [ ] AI pathfinding toward matter
-- [ ] Player vs AI absorption rules
-- [ ] Score tracking
+- [x] Game over when player is absorbed
+- [x] AI black holes with basic behaviors (idle/hunting/fleeing)
+- [x] AI pathfinding toward matter
+- [x] Player vs AI absorption rules
+- [x] Score tracking
 
 ### M3 — Progression
 - [ ] Upgrade shop (mass, pull radius, speed)
