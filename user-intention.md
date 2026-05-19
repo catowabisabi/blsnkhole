@@ -26,11 +26,11 @@ A black hole themed mobile game where players control a black hole that absorbs 
 ## Milestones
 
 ### M1 — Core Mechanics
-- [ ] Expo project setup
-- [ ] Black hole rendering with event horizon effect
-- [ ] Gravity pull mechanics (tap to pull nearby objects)
-- [ ] Basic collision/absorption logic
-- [ ] Mass growth system
+- [x] Expo project setup ✅
+- [x] Black hole rendering with event horizon effect ✅
+- [x] Gravity pull mechanics (tap to pull nearby objects) ✅
+- [x] Basic collision/absorption logic ✅
+- [x] Mass growth system ✅
 
 ### M2 — AI & Enemies
 - [ ] AI black holes with basic behaviors
